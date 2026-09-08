@@ -91,6 +91,8 @@ class WeWorkIPPW(_PluginBase):
     _login_thread: Optional[threading.Thread] = None
     _login_lock = threading.RLock()
     _login_cancel_event = threading.Event()
+    _login_code_waiting = threading.Event()
+    _login_code_generation: Optional[int] = None
     _login_generation = 0
     # CloakBrowser/Playwright同步API必须避开MoviePilot的asyncio事件循环线程。
     # Chromium异常退出后，Playwright同步上下文可能污染当前线程；每次任务使用全新线程隔离。
@@ -119,6 +121,33 @@ class WeWorkIPPW(_PluginBase):
             or not self._can_run_service()
             or (login_generation is not None and login_generation != self._login_generation)
         )
+
+    def _clear_login_code_wait(self, login_generation: Optional[int] = None) -> None:
+        with self._login_lock:
+            if (
+                login_generation is not None
+                and self._login_code_generation != login_generation
+            ):
+                return
+            self._code = 0
+            self._login_code_generation = None
+            self._login_code_waiting.clear()
+
+    def _begin_login_code_wait(self, login_generation: Optional[int]) -> None:
+        with self._login_lock:
+            self._code = 0
+            self._login_code_generation = login_generation
+            self._login_code_waiting.set()
+
+    def _accept_login_code(self, code: str) -> bool:
+        with self._login_lock:
+            if (
+                not self._login_code_waiting.is_set()
+                or self._login_code_generation != self._login_generation
+            ):
+                return False
+            self._code = code
+            return True
 
     def _close_driver(self) -> None:
         if self._driver:
@@ -326,33 +355,50 @@ class WeWorkIPPW(_PluginBase):
                 continue
         return False
 
-    def _handle_mobile_confirm(self, page, login_generation: Optional[int] = None) -> bool:
+    def _handle_mobile_confirm(
+        self,
+        page,
+        login_generation: Optional[int] = None,
+        channel=MessageChannel.Wechat,
+        userid=None
+    ) -> bool:
         try:
             captcha_panel = page.wait_for_selector('.receive_captcha_panel', timeout=1000)
         except Exception:
             return False
         if not captcha_panel:
             return False
-        self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "检测到登录验证，请以 #123456 的格式回复验证码，两分钟后超时",userid=self._qr_send_users)
+        self._begin_login_code_wait(login_generation)
+        self.post_message(channel=channel, mtype=NotificationType.Plugin, title="检测到登录验证，请发送 /weworkippw-code 123456，两分钟后超时。关闭智能助手或加 /noai 前缀时，仍可发送 #123456", userid=userid)
         logger.info("检测到登录验证，进入验证流程")
-        wait_code_time = 0
-        while wait_code_time <= 120:
-            if self._is_login_cancelled(login_generation):
-                logger.info("企业微信登录验证任务已取消")
-                return False
-            if self._code:
-                input_element = page.locator('.inner_input')
-                input_element.type(self._code)
-                confirm_button = page.wait_for_selector('.confirm_btn', timeout=5000)
-                confirm_button.click()
-                self._code = 0
-                page.wait_for_timeout(3000)
-                return self._is_login_success(page)
-            time.sleep(2)
-            wait_code_time += 2
-        raise ValueError("验证超时,终止本次登录")
+        try:
+            wait_code_time = 0
+            while wait_code_time <= 120:
+                if self._is_login_cancelled(login_generation):
+                    logger.info("企业微信登录验证任务已取消")
+                    return False
+                if self._code:
+                    input_element = page.locator('.inner_input')
+                    input_element.type(self._code)
+                    confirm_button = page.wait_for_selector('.confirm_btn', timeout=5000)
+                    confirm_button.click()
+                    self._clear_login_code_wait(login_generation)
+                    page.wait_for_timeout(3000)
+                    return self._is_login_success(page)
+                time.sleep(2)
+                wait_code_time += 2
+            raise ValueError("验证超时,终止本次登录")
+        finally:
+            self._clear_login_code_wait(login_generation)
 
-    def _wait_for_login_success(self, page, timeout: int = 90, login_generation: Optional[int] = None) -> bool:
+    def _wait_for_login_success(
+        self,
+        page,
+        timeout: int = 90,
+        login_generation: Optional[int] = None,
+        channel=MessageChannel.Wechat,
+        userid=None
+    ) -> bool:
         logger.info(f"等待用户 {timeout} 秒内扫码登录企业微信")
         for _ in range(timeout):
             if self._is_login_cancelled(login_generation):
@@ -360,7 +406,12 @@ class WeWorkIPPW(_PluginBase):
                 return False
             if self._is_login_success(page):
                 return True
-            if self._handle_mobile_confirm(page, login_generation=login_generation):
+            if self._handle_mobile_confirm(
+                page,
+                login_generation=login_generation,
+                channel=channel,
+                userid=userid
+            ):
                 return True
             page.wait_for_timeout(1000)
         return False
@@ -391,6 +442,7 @@ class WeWorkIPPW(_PluginBase):
             self._schedule_login = config.get("schedule_login")
             self._cookie_valid = config.get("cookie_valid")
             self._ip_changed = config.get("ip_changed")
+        self._clear_login_code_wait()
         self._urls = self._wechatUrl.split(',')
         if self._ip_changed == None:
             self._ip_changed = True
@@ -471,12 +523,20 @@ class WeWorkIPPW(_PluginBase):
 
         if event:
             event_data = event.event_data
-            if not event_data or event_data.get("action") != "weworkippw":
+            if not event_data:
+                return
+            if event_data.get("action") == "weworkippw_login":
+                self._handle_login_request(event)
+                return
+            if event_data.get("action") == "weworkippw_code":
+                self._handle_login_code(event)
+                return
+            if event_data.get("action") != "weworkippw":
                 return
             logger.info("收到命令，开始检测公网IP ...")
-            self.post_message(channel=event.event_data.get("channel"),
+            self.post_message(channel=event_data.get("channel"),
                               title="开始检测公网IP ...",
-                              userid=event.event_data.get("user"))
+                              userid=event_data.get("user"))
 
         logger.info("开始检测公网IP")
         if self.CheckIP():
@@ -701,7 +761,45 @@ class WeWorkIPPW(_PluginBase):
     def login(self):
         self._start_login_async()
 
-    def _start_login_async(self):
+    def _handle_login_request(self, event: Event = None):
+        event_data = event.event_data if event else {}
+        channel = event_data.get("channel") or MessageChannel.Wechat
+        userid = event_data.get("user") or self._qr_send_users
+        if self._cookie_valid:
+            self.post_message(
+                channel=channel,
+                mtype=NotificationType.Plugin,
+                title="缓存有效，无需登录",
+                userid=userid
+            )
+            return
+        self._start_login_async(channel=channel, userid=userid)
+
+    def _handle_login_code(self, event: Event):
+        event_data = event.event_data
+        code = str(event_data.get("arg_str") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            logger.warning("收到无效的企业微信登录验证码")
+            self.post_message(
+                channel=event_data.get("channel") or MessageChannel.Wechat,
+                mtype=NotificationType.Plugin,
+                title="验证码格式错误",
+                text="请发送 /weworkippw-code 123456",
+                userid=event_data.get("user") or self._qr_send_users
+            )
+            return
+        if not self._accept_login_code(code):
+            self.post_message(
+                channel=event_data.get("channel") or MessageChannel.Wechat,
+                mtype=NotificationType.Plugin,
+                title="当前未等待登录验证码",
+                text="请先完成扫码并在手机验证页面出现后再发送验证码。",
+                userid=event_data.get("user") or self._qr_send_users
+            )
+            return
+        logger.info("从MP应用收到验证码")
+
+    def _start_login_async(self, channel=MessageChannel.Wechat, userid=None):
         if not self._can_run_service():
             logger.info("插件未启用，跳过企业微信登录")
             return
@@ -709,38 +807,50 @@ class WeWorkIPPW(_PluginBase):
             if self._login_thread and self._login_thread.is_alive():
                 logger.info("企业微信登录任务正在进行，跳过重复触发")
                 self.post_message(
-                    channel=MessageChannel.Wechat,
+                    channel=channel,
                     mtype=NotificationType.Plugin,
                     title="企业微信登录中",
                     text="已有登录二维码等待扫码，请先完成当前登录或等待超时。",
-                    userid=self._qr_send_users
+                    userid=userid
                 )
                 return
             self._login_cancel_event.clear()
+            self._clear_login_code_wait()
             self._login_generation += 1
             login_generation = self._login_generation
             self._login_thread = threading.Thread(
                 target=self._login_thread_entry,
-                args=(login_generation,),
+                args=(login_generation, channel, userid),
                 name="weworkippw-login",
                 daemon=True
             )
             self._login_thread.start()
 
-    def _login_thread_entry(self, login_generation: int):
+    def _login_thread_entry(self, login_generation: int, channel, userid):
         try:
-            self._run_browser_task(self._login_impl, login_generation=login_generation)
+            self._run_browser_task(
+                self._login_impl,
+                login_generation=login_generation,
+                channel=channel,
+                userid=userid
+            )
         finally:
             with self._login_lock:
                 if login_generation == self._login_generation:
                     self._login_thread = None
 
-    def _login_impl(self, login_generation: Optional[int] = None):
+    def _login_impl(
+        self,
+        login_generation: Optional[int] = None,
+        channel=MessageChannel.Wechat,
+        userid=None
+    ):
+        userid = userid or self._qr_send_users
         if self._is_login_cancelled(login_generation):
             logger.info("企业微信登录任务已取消")
             return
         logger.info("开始登录企业微信")
-        self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "开始登录企业微信",userid=self._qr_send_users)
+        self.post_message(channel=channel, mtype=NotificationType.Plugin, title="开始登录企业微信", userid=userid)
         logger.info("进行一次缓存检测")
         self.refresh_cookie(_login = False)
         if self._is_login_cancelled(login_generation):
@@ -761,13 +871,18 @@ class WeWorkIPPW(_PluginBase):
                 page = context.new_page()
                 page.goto(self._urls[0])
                 absolute_url = self._get_login_qr_url(page)
-                self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "点击扫描二维码登录企业微信",image=absolute_url,link=absolute_url,userid=self._qr_send_users)
+                self.post_message(channel=channel, mtype=NotificationType.Plugin, title="点击扫描二维码登录企业微信", image=absolute_url, link=absolute_url, userid=userid)
                 if self._save_qr_image(absolute_url, self.qr_path):
                     logger.info("打开插件详情扫描二维码登录企业微信")
                 else:
                     logger.info("无法保存二维码图片，请使用通知中的二维码链接扫码")
                 try:
-                    login_success = self._wait_for_login_success(page, login_generation=login_generation)
+                    login_success = self._wait_for_login_success(
+                        page,
+                        login_generation=login_generation,
+                        channel=channel,
+                        userid=userid
+                    )
                     if self._is_login_cancelled(login_generation):
                         logger.info("企业微信登录任务已取消")
                         return
@@ -779,7 +894,7 @@ class WeWorkIPPW(_PluginBase):
                     cookies2 = ';'.join([f"{cookie['name']}={cookie['value']}" for cookie in cookies])
                     self._cookie_from_CC = self.parse_cookie_header(cookies2)
                     self._cookie_valid = True
-                    self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "登录企业微信成功",userid=self._qr_send_users)
+                    self.post_message(channel=channel, mtype=NotificationType.Plugin, title="登录企业微信成功", userid=userid)
                     logger.info("登录企业微信成功")
                     if not self._scheduler.get_job("refresh_cookie"):
                         self.create_refresh_job()
@@ -787,16 +902,16 @@ class WeWorkIPPW(_PluginBase):
                         self._scheduler.remove_job("wwlogin")
                 except Exception as e:
                     logger.error(f"登录超时:{e}")
-                    self.login_fail()
+                    self.login_fail(channel=channel, userid=userid)
             except Exception as e:
                 logger.error(f"登录失败:{e}")
-                self.login_fail()
+                self.login_fail(channel=channel, userid=userid)
             self.__update_config()
             if os.path.exists(self.qr_path):
                 os.remove(self.qr_path)
         except Exception as e:
                 logger.error(f"登录失败:{e}")
-                self.login_fail()
+                self.login_fail(channel=channel, userid=userid)
         finally:
             if context:
                 self._close_browser_context(context)
@@ -836,16 +951,23 @@ class WeWorkIPPW(_PluginBase):
                 logger.error(f"定时唤起企业登录任务配置错误：{err}")
                 self.systemmessage.put(f"定时唤起企业登录配置错误：{err}")
 
-    def login_fail(self):
+    def login_fail(self, channel=MessageChannel.Wechat, userid=None):
         if not self._can_run_service():
             logger.info("插件未启用，跳过登录失败通知")
             return
         self._cookie_valid = False
+        userid = userid or self._qr_send_users
         if self._schedule_login:
-            self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "登录失败",text = "已开启自动登录，即将开始下一轮登录。",userid=self._qr_send_users)
+            self.post_message(channel=channel, mtype=NotificationType.Plugin, title="登录失败", text="已开启自动登录，即将开始下一轮登录。", userid=userid)
             self.create_login_job()
         else:
-            self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "登录失败",text = "如需再次登录，请回复\n#登录企业微信",userid=self._qr_send_users)
+            self.post_message(
+                channel=channel,
+                mtype=NotificationType.Plugin,
+                title="登录失败",
+                text="如需再次登录，请发送\n/weworkippw-login\n关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信",
+                userid=userid
+            )
             
     def check_connect(self):
         try:
@@ -887,18 +1009,30 @@ class WeWorkIPPW(_PluginBase):
             return
         text = event.event_data.get("text")
         if re.match(self._pattern, text):
-            self._code = text[1:]
-            logger.info(f"从MP应用收到验证码：{self._code}")
+            code = text[1:]
+            if not self._accept_login_code(code):
+                self.post_message(
+                    channel=event.event_data.get("channel") or MessageChannel.Wechat,
+                    mtype=NotificationType.Plugin,
+                    title="当前未等待登录验证码",
+                    text="请先完成扫码并在手机验证页面出现后再发送验证码。",
+                    userid=event.event_data.get("user") or self._qr_send_users
+                )
+                return
+            logger.info(f"从MP应用收到验证码：{code}")
             return
         if text == "#登录企业微信":
-            if self._cookie_valid:
-                self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "缓存有效，无需登录",userid=self._qr_send_users)
-                return
-            self.login()
-    
+            self._handle_login_request(event)
+
     def send_cookie_status(self):
         if self._can_run_service() and not self._cookie_valid:
-            self.post_message(channel=MessageChannel.Wechat,mtype=NotificationType.Plugin,title = "企业微信Cookie失效",text = "回复下述指令唤起一次登录\n#登录企业微信",userid=self._qr_send_users)
+            self.post_message(
+                channel=MessageChannel.Wechat,
+                mtype=NotificationType.Plugin,
+                title="企业微信Cookie失效",
+                text="发送下述指令唤起一次登录\n/weworkippw-login\n关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信",
+                userid=self._qr_send_users
+            )
 
     def get_state(self) -> bool:
         return self._enabled
@@ -916,6 +1050,22 @@ class WeWorkIPPW(_PluginBase):
             "category": "",
             "data": {
                 "action": "weworkippw"
+            }
+        }, {
+            "cmd": "/weworkippw-login",
+            "event": EventType.PluginAction,
+            "desc": "登录企业微信",
+            "category": "",
+            "data": {
+                "action": "weworkippw_login"
+            }
+        }, {
+            "cmd": "/weworkippw-code",
+            "event": EventType.PluginAction,
+            "desc": "提交企业微信登录验证码",
+            "category": "",
+            "data": {
+                "action": "weworkippw_code"
             }
         }]
 
@@ -1133,7 +1283,7 @@ class WeWorkIPPW(_PluginBase):
                                         "props": {
                                             "type": "info",
                                             "variant": "tonal",
-                                            "text": "默认关闭自动登录，发送 #登录企业微信 至MP应用则可以唤起一次登录操作。如果需要验证手机，把验证码按照格式 #123456 发送到MP应用。",
+                                            "text": "默认关闭自动登录，发送 /weworkippw-login 至MP应用可唤起一次登录操作。验证手机时发送 /weworkippw-code 123456。关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信 或 #123456。",
                                         },
                                     },
                                 ],
@@ -1431,8 +1581,10 @@ class WeWorkIPPW(_PluginBase):
         """
         try:
             self._service_active = False
-            self._login_cancel_event.set()
-            self._login_generation += 1
+            with self._login_lock:
+                self._login_cancel_event.set()
+                self._login_generation += 1
+                self._clear_login_code_wait()
             if self._scheduler:
                 try:
                     self._scheduler.remove_all_jobs()

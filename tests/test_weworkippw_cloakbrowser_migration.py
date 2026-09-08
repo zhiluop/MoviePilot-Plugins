@@ -66,7 +66,7 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
         self.assertIn("with ThreadPoolExecutor(max_workers=1", self.source)
         self.assertIn("threading.local()", self.source)
         self.assertIn("return self._run_browser_task(self._refresh_cookie_impl", self.source)
-        self.assertIn("self._run_browser_task(self._login_impl,", self.source)
+        self.assertIn("self._run_browser_task(\n                self._login_impl,", self.source)
         self.assertIn("return self._run_browser_task(self._change_ip_impl)", self.source)
 
     def test_browser_context_close_is_guarded_after_crashes(self):
@@ -91,7 +91,7 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
         self.assertIn("threading.Thread(", self.source)
         self.assertIn('name="weworkippw-login"', self.source)
         self.assertIn("已有登录二维码等待扫码", self.source)
-        self.assertIn("self.login()", self.source)
+        self.assertIn("self._start_login_async(channel=channel, userid=userid)", self.source)
         self.assertNotIn("name=\"登录企业微信\"", self.source)
 
     def test_disabled_plugin_cancels_login_and_skips_old_jobs(self):
@@ -104,6 +104,40 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
         self.assertIn("self._scheduler.shutdown(wait=False)", self.source)
         self.assertIn("if not self._can_run_service()", self.source)
         self.assertIn("if self._can_run_service() and self._check_cron", self.source)
+
+    def test_global_ai_compatible_login_command_uses_plugin_action(self):
+        self.assertIn('"cmd": "/weworkippw-login"', self.source)
+        self.assertIn('"action": "weworkippw_login"', self.source)
+        self.assertIn('if event_data.get("action") == "weworkippw_login":', self.source)
+        self.assertIn("self._handle_login_request(event)", self.source)
+        self.assertIn('if event_data.get("action") != "weworkippw":', self.source)
+
+    def test_global_ai_compatible_code_command_validates_six_digits(self):
+        self.assertIn('"cmd": "/weworkippw-code"', self.source)
+        self.assertIn('"action": "weworkippw_code"', self.source)
+        self.assertIn('if event_data.get("action") == "weworkippw_code":', self.source)
+        self.assertIn("self._handle_login_code(event)", self.source)
+        self.assertIn("def _handle_login_code(self, event: Event):", self.source)
+        self.assertIn('code = str(event_data.get("arg_str") or "").strip()', self.source)
+        self.assertIn('re.fullmatch(r"\\d{6}", code)', self.source)
+        self.assertIn('title="验证码格式错误"', self.source)
+        self.assertIn('text="请发送 /weworkippw-code 123456"', self.source)
+        self.assertIn('channel=event_data.get("channel") or MessageChannel.Wechat', self.source)
+        self.assertIn('userid=event_data.get("user") or self._qr_send_users', self.source)
+        self.assertIn("self._code = code", self.source)
+
+    def test_login_requests_share_handler_and_keep_event_recipient(self):
+        self.assertIn("def _handle_login_request(self, event: Event = None):", self.source)
+        self.assertIn('channel = event_data.get("channel") or MessageChannel.Wechat', self.source)
+        self.assertIn('userid = event_data.get("user") or self._qr_send_users', self.source)
+        self.assertIn('title="缓存有效，无需登录"', self.source)
+        self.assertIn('self._start_login_async(channel=channel, userid=userid)', self.source)
+        self.assertIn('if text == "#登录企业微信":\n            self._handle_login_request(event)', self.source)
+        self.assertIn("channel=channel,\n                        userid=userid", self.source)
+
+    def test_manual_login_prompts_prefer_global_ai_compatible_command(self):
+        self.assertIn("/weworkippw-login", self.source)
+        self.assertIn("关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信", self.source)
 
 
 if __name__ == "__main__":
