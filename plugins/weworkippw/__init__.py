@@ -28,7 +28,7 @@ class WeWorkIPPW(_PluginBase):
     # 插件图标
     plugin_icon = "https://github.com/suraxiuxiu/MoviePilot-Plugins/blob/main/icons/micon.png?raw=true"
     # 插件版本
-    plugin_version = "2.5.6"
+    plugin_version = "2.5.7"
     # 插件作者
     plugin_author = "zhiluop"
     # 作者主页
@@ -369,7 +369,7 @@ class WeWorkIPPW(_PluginBase):
         if not captcha_panel:
             return False
         self._begin_login_code_wait(login_generation)
-        self.post_message(channel=channel, mtype=NotificationType.Plugin, title="检测到登录验证，请发送 /weworkippw-code 123456，两分钟后超时。关闭智能助手或加 /noai 前缀时，仍可发送 #123456", userid=userid)
+        self.post_message(channel=channel, mtype=NotificationType.Plugin, title="检测到登录验证，请发送 /weworkippw_code 123456，两分钟后超时。关闭智能助手或加 /noai 前缀时，仍可发送 #123456", userid=userid)
         logger.info("检测到登录验证，进入验证流程")
         try:
             wait_code_time = 0
@@ -784,7 +784,7 @@ class WeWorkIPPW(_PluginBase):
                 channel=event_data.get("channel") or MessageChannel.Wechat,
                 mtype=NotificationType.Plugin,
                 title="验证码格式错误",
-                text="请发送 /weworkippw-code 123456",
+                text="请发送 /weworkippw_code 123456",
                 userid=event_data.get("user") or self._qr_send_users
             )
             return
@@ -965,7 +965,7 @@ class WeWorkIPPW(_PluginBase):
                 channel=channel,
                 mtype=NotificationType.Plugin,
                 title="登录失败",
-                text="如需再次登录，请发送\n/weworkippw-login\n关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信",
+                text="如需再次登录，请发送\n/weworkippw_login\n关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信",
                 userid=userid
             )
             
@@ -1030,7 +1030,7 @@ class WeWorkIPPW(_PluginBase):
                 channel=MessageChannel.Wechat,
                 mtype=NotificationType.Plugin,
                 title="企业微信Cookie失效",
-                text="发送下述指令唤起一次登录\n/weworkippw-login\n关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信",
+                text="发送下述指令唤起一次登录\n/weworkippw_login\n关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信",
                 userid=self._qr_send_users
             )
 
@@ -1052,7 +1052,7 @@ class WeWorkIPPW(_PluginBase):
                 "action": "weworkippw"
             }
         }, {
-            "cmd": "/weworkippw-login",
+            "cmd": "/weworkippw_login",
             "event": EventType.PluginAction,
             "desc": "登录企业微信",
             "category": "",
@@ -1060,7 +1060,7 @@ class WeWorkIPPW(_PluginBase):
                 "action": "weworkippw_login"
             }
         }, {
-            "cmd": "/weworkippw-code",
+            "cmd": "/weworkippw_code",
             "event": EventType.PluginAction,
             "desc": "提交企业微信登录验证码",
             "category": "",
@@ -1283,7 +1283,7 @@ class WeWorkIPPW(_PluginBase):
                                         "props": {
                                             "type": "info",
                                             "variant": "tonal",
-                                            "text": "默认关闭自动登录，发送 /weworkippw-login 至MP应用可唤起一次登录操作。验证手机时发送 /weworkippw-code 123456。关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信 或 #123456。",
+                                            "text": "默认关闭自动登录，发送 /weworkippw_login 至MP应用可唤起一次登录操作。验证手机时发送 /weworkippw_code 123456。关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信 或 #123456。",
                                         },
                                     },
                                 ],

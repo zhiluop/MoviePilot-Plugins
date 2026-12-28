@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import re
 import unittest
 
 
@@ -33,7 +34,7 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
 
         self.assertEqual(metadata["name"], "企微配置IP Cloak版")
         self.assertEqual(metadata["author"], "zhiluop")
-        self.assertEqual(metadata["version"], "2.5.6")
+        self.assertEqual(metadata["version"], "2.5.7")
         self.assertIn("CloakBrowser", metadata["description"])
         self.assertIn('plugin_name = "企微配置IP Cloak版"', self.source)
         self.assertIn('plugin_author = "zhiluop"', self.source)
@@ -106,14 +107,14 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
         self.assertIn("if self._can_run_service() and self._check_cron", self.source)
 
     def test_global_ai_compatible_login_command_uses_plugin_action(self):
-        self.assertIn('"cmd": "/weworkippw-login"', self.source)
+        self.assertIn('"cmd": "/weworkippw_login"', self.source)
         self.assertIn('"action": "weworkippw_login"', self.source)
         self.assertIn('if event_data.get("action") == "weworkippw_login":', self.source)
         self.assertIn("self._handle_login_request(event)", self.source)
         self.assertIn('if event_data.get("action") != "weworkippw":', self.source)
 
     def test_global_ai_compatible_code_command_validates_six_digits(self):
-        self.assertIn('"cmd": "/weworkippw-code"', self.source)
+        self.assertIn('"cmd": "/weworkippw_code"', self.source)
         self.assertIn('"action": "weworkippw_code"', self.source)
         self.assertIn('if event_data.get("action") == "weworkippw_code":', self.source)
         self.assertIn("self._handle_login_code(event)", self.source)
@@ -121,7 +122,7 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
         self.assertIn('code = str(event_data.get("arg_str") or "").strip()', self.source)
         self.assertIn('re.fullmatch(r"\\d{6}", code)', self.source)
         self.assertIn('title="验证码格式错误"', self.source)
-        self.assertIn('text="请发送 /weworkippw-code 123456"', self.source)
+        self.assertIn('text="请发送 /weworkippw_code 123456"', self.source)
         self.assertIn('channel=event_data.get("channel") or MessageChannel.Wechat', self.source)
         self.assertIn('userid=event_data.get("user") or self._qr_send_users', self.source)
         self.assertIn("self._code = code", self.source)
@@ -136,8 +137,16 @@ class WeWorkIPPWCloakBrowserMigrationTests(unittest.TestCase):
         self.assertIn("channel=channel,\n                        userid=userid", self.source)
 
     def test_manual_login_prompts_prefer_global_ai_compatible_command(self):
-        self.assertIn("/weworkippw-login", self.source)
+        self.assertIn("/weworkippw_login", self.source)
+        self.assertNotIn("/weworkippw-login", self.source)
+        self.assertNotIn("/weworkippw-code", self.source)
         self.assertIn("关闭智能助手或加 /noai 前缀时，仍可发送 #登录企业微信", self.source)
+
+    def test_plugin_commands_comply_with_telegram_bot_command_syntax(self):
+        cmds = re.findall(r'"cmd":\s*"([^"]+)"', self.source)
+        self.assertEqual(len(cmds), 3)
+        for cmd in cmds:
+            self.assertRegex(cmd, r"^/[a-z0-9_]{1,32}$")
 
 
 if __name__ == "__main__":
